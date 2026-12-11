@@ -311,9 +311,12 @@
                         <td class="right">
                             <div class="actions">
                                 <button
-                                    v-if="it.type !== 'dir'"
                                     class="link-btn"
-                                    @click="download(it)"
+                                    @click="
+                                        it.type === 'dir'
+                                            ? downloadFolder(it)
+                                            : download(it)
+                                    "
                                 >
                                     {{ t("files.download") }}
                                 </button>
@@ -639,27 +642,6 @@ if (import.meta.client) {
     });
 }
 
-if (import.meta.client) {
-    onMounted(async () => {
-        try {
-            const savedConn = sessionStorage.getItem("ftp-conn");
-            const savedCfg = sessionStorage.getItem("ftp-conn-config");
-            if (savedConn && savedCfg) {
-                conn.value = JSON.parse(savedConn);
-                connected.value = true;
-                await loadList("/").catch(async () => {
-                    try {
-                        await connectWithConfig(JSON.parse(savedCfg));
-                    } catch {
-                        connected.value = false;
-                        conn.value = null;
-                    }
-                });
-            }
-        } catch {}
-    });
-}
-
 function onBgMouseMove(e: MouseEvent) {
     mouseX.value = e.clientX;
     mouseY.value = e.clientY;
@@ -836,7 +818,8 @@ async function openDir(name: string) {
 
 function goCrumb(i: number) {
     if (i === 0) {
-        loadList("/");
+        // The account root may not be "/" (e.g. Windows FTP reports "D:/FTP").
+        loadList(conn.value?.cwd || "/");
         return;
     }
     const target = crumbs.value[i];
@@ -1147,16 +1130,27 @@ function onDrop(e: DragEvent) {
     onUpload(fakeEvent);
 }
 
-async function download(it: any) {
-    const path =
-        currentPath.value === "/"
-            ? "/" + it.name
-            : currentPath.value + "/" + it.name;
-    const url = `/api/ftp/download?id=${encodeURIComponent(conn.value.id)}&path=${encodeURIComponent(path)}`;
-    downloadProgress.value = 0;
+function itemPath(it: any) {
+    return currentPath.value === "/"
+        ? "/" + it.name
+        : currentPath.value + "/" + it.name;
+}
+
+async function saveFromUrl(url: string, filename: string, pending = "") {
+    if (pending) status.value = pending;
+    downloadProgress.value = null;
     try {
         const res = await fetch(url);
-        if (!res.ok) throw new Error("Download failed");
+        if (pending) status.value = "";
+        if (!res.ok) {
+            let msg = t("toast.failed");
+            try {
+                const data = await res.json();
+                msg = data?.statusMessage || data?.message || msg;
+            } catch {}
+            throw new Error(msg);
+        }
+        downloadProgress.value = 0;
         const total = Number(res.headers.get("Content-Length")) || 0;
         const reader = res.body?.getReader();
         const chunks: Uint8Array[] = [];
@@ -1178,14 +1172,25 @@ async function download(it: any) {
         const blob = new Blob(chunks as any);
         const a = document.createElement("a");
         a.href = URL.createObjectURL(blob);
-        a.download = it.name;
+        a.download = filename;
         a.click();
         URL.revokeObjectURL(a.href);
     } catch (e: any) {
         showToast(e?.message || t("toast.failed"), true);
     } finally {
+        status.value = "";
         downloadProgress.value = null;
     }
+}
+
+async function download(it: any) {
+    const url = `/api/ftp/download?id=${encodeURIComponent(conn.value.id)}&path=${encodeURIComponent(itemPath(it))}`;
+    await saveFromUrl(url, it.name);
+}
+
+async function downloadFolder(it: any) {
+    const url = `/api/ftp/download-folder?id=${encodeURIComponent(conn.value.id)}&path=${encodeURIComponent(itemPath(it))}`;
+    await saveFromUrl(url, `${it.name}.zip`, t("files.packing"));
 }
 </script>
 

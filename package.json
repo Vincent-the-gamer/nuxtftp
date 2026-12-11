@@ -14,6 +14,7 @@
     "dep": "taze major -I"
   },
   "dependencies": {
+    "archiver": "^8.0.0",
     "basic-ftp": "^6.2.6",
     "iconv-lite": "^0.7.3",
     "nuxt": "^4.7.1",

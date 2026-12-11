@@ -1,4 +1,4 @@
-import { getConnection, encodePath } from '../../utils/ftp'
+import { withConnection, encodePath } from '../../utils/ftp'
 import { writeFile, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -14,17 +14,19 @@ export default defineEventHandler(async (event) => {
   if (!id || !filePart || !filePart.filename) {
     throw createError({ statusCode: 400, statusMessage: 'id and file are required' })
   }
-  const conn = getConnection(id)
   const tempPath = join(tmpdir(), `ftp-upload-${Date.now()}-${filePart.filename}`)
   await writeFile(tempPath, filePart.data)
-  const remotePath = encodePath(
-    remoteDir
-      ? `${remoteDir.replace(/\/$/, '')}/${filePart.filename}`
-      : filePart.filename,
-    conn.encoding
-  )
   try {
-    await conn.client.uploadFrom(tempPath, remotePath)
+    const remotePath = await withConnection(id, async (conn) => {
+      const rp = encodePath(
+        remoteDir
+          ? `${remoteDir.replace(/\/$/, '')}/${filePart.filename}`
+          : filePart.filename,
+        conn.encoding
+      )
+      await conn.client.uploadFrom(tempPath, rp)
+      return rp
+    })
     return { ok: true, name: filePart.filename, path: remotePath }
   } catch (err: any) {
     throw createError({ statusCode: 502, statusMessage: err?.message || 'upload failed' })

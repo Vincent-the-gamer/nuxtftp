@@ -13,6 +13,9 @@ export interface FtpConnection {
   secure: boolean
   encoding: FtpEncoding
   cwd: string
+  _password?: string
+  _reconnecting?: Promise<void>
+  _queue?: Promise<unknown>
 }
 
 const connections = new Map<string, FtpConnection>()
@@ -55,18 +58,41 @@ export function createFtpConnection(opts: {
     cwd: '/',
   }
   connections.set(conn.id, conn)
-  ;(conn as any)._password = opts.password
+  conn._password = opts.password
   return conn
 }
 
-export function getConnection(id: string): FtpConnection {
+export async function getConnection(id: string): Promise<FtpConnection> {
   const conn = connections.get(id)
   if (!conn) throw new Error('Unknown or closed connection')
-  if (conn.client.closed) {
-    connections.delete(id)
-    throw new Error('Connection closed')
+  if (!conn.client.closed) return conn
+
+  // basic-ftp closes the client on any timeout or connection error; reconnecting
+  // with access() is the only way to keep using the same connection id.
+  if (!conn._reconnecting) {
+    conn._reconnecting = reconnectConnection(conn).finally(() => {
+      conn._reconnecting = undefined
+    })
   }
+  try {
+    await conn._reconnecting
+  } catch (err: any) {
+    throw new Error(`Connection lost and reconnect failed: ${err?.message || 'unknown error'}`)
+  }
+  if (conn.client.closed) throw new Error('Connection closed')
   return conn
+}
+
+async function reconnectConnection(conn: FtpConnection) {
+  if (typeof conn._password !== 'string') throw new Error('password unavailable')
+  const previousCwd = conn.cwd
+  await connectClient(conn, conn._password)
+  if (previousCwd && previousCwd !== conn.cwd) {
+    try {
+      await conn.client.cd(encodePath(previousCwd, conn.encoding))
+      conn.cwd = previousCwd
+    } catch {}
+  }
 }
 
 export function removeConnection(id: string) {
@@ -75,6 +101,25 @@ export function removeConnection(id: string) {
     try { conn.client.close() } catch {}
     connections.delete(id)
   }
+}
+
+// basic-ftp only allows one task at a time per client. Serialize everything
+// that touches a connection so concurrent UI requests queue up instead of
+// failing with "another task is still running" and corrupting the session.
+export async function withConnection<T>(
+  id: string,
+  fn: (conn: FtpConnection) => Promise<T>,
+): Promise<T> {
+  const conn = connections.get(id)
+  if (!conn) throw new Error('Unknown or closed connection')
+
+  const previous = conn._queue ?? Promise.resolve()
+  const task = previous.catch(() => {}).then(async () => {
+    const ready = await getConnection(id)
+    return fn(ready)
+  })
+  conn._queue = task.catch(() => {})
+  return task
 }
 
 export async function connectClient(conn: FtpConnection, password: string) {
@@ -92,20 +137,26 @@ export async function connectClient(conn: FtpConnection, password: string) {
 
 export async function listDir(conn: FtpConnection, path?: string) {
   const target = path ? encodePath(path, conn.encoding) : undefined
-  const rawItems = await conn.client.list(target)
-
-  let rawCwd: string
-  if (path) {
-    rawCwd = path
-    // enter the directory so relative probes (size/cd) work for its children
-    try { await conn.client.cd(target as string) } catch {}
-  } else {
-    try { rawCwd = await conn.client.pwd() } catch { rawCwd = conn.cwd }
+  let rawItems
+  try {
+    rawItems = await conn.client.list(target)
+  } catch (err) {
+    // Leave the session in a known directory when listing fails.
+    try { await conn.client.cd(encodePath(conn.cwd, conn.encoding)) } catch {}
+    throw err
   }
+
   if (path) {
-    conn.cwd = path
+    // Enter the directory so relative probes (size/cd) work for its children.
+    try {
+      await conn.client.cd(target as string)
+      conn.cwd = path
+    } catch {
+      // Listing succeeded but the directory could not be entered; keep the
+      // previous working directory so subsequent operations stay consistent.
+    }
   } else {
-    conn.cwd = decodeName(rawCwd, conn.encoding)
+    try { conn.cwd = decodeName(await conn.client.pwd(), conn.encoding) } catch {}
   }
 
   const enriched: any[] = []

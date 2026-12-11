@@ -1,4 +1,4 @@
-import { getConnection, encodePath } from '../../utils/ftp'
+import { withConnection, encodePath } from '../../utils/ftp'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { unlink, readFile } from 'node:fs/promises'
@@ -8,12 +8,12 @@ export default defineEventHandler(async (event) => {
   const id = String(query.id || '')
   const remotePath = String(query.path || '')
   if (!id || !remotePath) throw createError({ statusCode: 400, statusMessage: 'id and path are required' })
-  const conn = getConnection(id)
   const name = remotePath.split('/').pop() || 'download'
   const tempPath = join(tmpdir(), `ftp-download-${Date.now()}-${name}`)
-  const rp = encodePath(remotePath, conn.encoding)
   try {
-    await conn.client.downloadTo(tempPath, rp)
+    await withConnection(id, conn =>
+      conn.client.downloadTo(tempPath, encodePath(remotePath, conn.encoding)),
+    )
     const data = await readFile(tempPath)
     const range = getHeader(event, 'range')
     setHeader(event, 'Accept-Ranges', 'bytes')
