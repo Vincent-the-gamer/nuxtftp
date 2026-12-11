@@ -252,9 +252,34 @@
                     >{{ i === 0 ? "/" : c.split("/").pop() }}</span
                 >
             </div>
+            <div class="spacer"></div>
+            <form class="search-box" @submit.prevent="runSearch">
+                <input
+                    v-model="searchQuery"
+                    class="input search-input"
+                    type="search"
+                    :placeholder="t('files.searchPlaceholder')"
+                />
+                <button
+                    class="btn"
+                    type="submit"
+                    :disabled="searching || !searchQuery.trim()"
+                >
+                    {{ searching ? t("files.searching") : t("files.search") }}
+                </button>
+                <button
+                    v-if="searchActive"
+                    class="btn"
+                    type="button"
+                    @click="clearSearch"
+                >
+                    {{ t("files.searchClear") }}
+                </button>
+            </form>
         </div>
 
         <div
+            v-if="!searchActive"
             class="table-wrap"
             @dragover="onTableDragOver"
             @dragleave="onTableDragLeave"
@@ -345,8 +370,60 @@
             </div>
         </div>
 
+        <div v-if="searchActive" class="table-wrap search-results">
+            <table v-if="searchResults.length">
+                <thead>
+                    <tr>
+                        <th>Name</th>
+                        <th>{{ t("files.path") }}</th>
+                        <th class="right">Size</th>
+                        <th>Modified</th>
+                        <th class="right">Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr v-for="r in searchResults" :key="r.path">
+                        <td>
+                            <div class="name-cell">
+                                <span class="type-tag">{{
+                                    r.type === "dir" ? "dir" : "file"
+                                }}</span>
+                                <span>{{ r.name }}</span>
+                            </div>
+                        </td>
+                        <td class="muted path-cell" :title="r.path">
+                            {{ r.path }}
+                        </td>
+                        <td class="right muted">
+                            {{ r.type === "dir" ? "-" : formatSize(r.size) }}
+                        </td>
+                        <td class="muted">{{ formatDate(r.modified) }}</td>
+                        <td class="right">
+                            <div class="actions">
+                                <button
+                                    class="link-btn"
+                                    @click="openSearchResult(r)"
+                                >
+                                    {{ t("files.openFolder") }}
+                                </button>
+                            </div>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+            <div v-else class="empty">
+                {{ searching ? t("files.searching") : t("files.searchEmpty") }}
+            </div>
+        </div>
+
         <div class="status-bar">
-            <span>{{ items.length }} {{ t("files.items") }}</span>
+            <span v-if="searchActive"
+                >{{ searchResults.length }} {{ t("files.searchResults") }}</span
+            >
+            <span v-else>{{ items.length }} {{ t("files.items") }}</span>
+            <span v-if="searchActive && searchNotice" class="muted">{{
+                searchNotice
+            }}</span>
             <span v-if="uploadProgress !== null"
                 >Upload: {{ uploadProgress }}%</span
             >
@@ -489,6 +566,12 @@ const conn = ref<any>(null);
 const currentPath = ref("/");
 const items = ref<any[]>([]);
 const status = ref("");
+
+const searchQuery = ref("");
+const searchResults = ref<any[]>([]);
+const searching = ref(false);
+const searchActive = ref(false);
+const searchNotice = ref("");
 
 const saved = ref<any[]>([]);
 const showConnModal = ref(false);
@@ -781,6 +864,7 @@ async function disconnect() {
     conn.value = null;
     items.value = [];
     currentPath.value = "/";
+    clearSearch();
     if (import.meta.client) {
         sessionStorage.removeItem("ftp-conn");
         sessionStorage.removeItem("ftp-conn-config");
@@ -789,6 +873,7 @@ async function disconnect() {
 }
 
 async function loadList(path?: string) {
+    clearSearch();
     loading.value = true;
     status.value = "";
     try {
@@ -808,6 +893,51 @@ async function loadList(path?: string) {
 
 async function refresh() {
     await loadList(currentPath.value);
+}
+
+async function runSearch() {
+    const q = searchQuery.value.trim();
+    if (!q) return;
+    searching.value = true;
+    searchActive.value = true;
+    searchNotice.value = "";
+    try {
+        const res: any = await $fetch("/api/ftp/search", {
+            query: { id: conn.value.id, path: currentPath.value, q },
+        });
+        searchResults.value = res.results || [];
+        if (res.timedOut) searchNotice.value = t("files.searchTimedOut");
+        else if (res.truncated) searchNotice.value = t("files.searchTruncated");
+    } catch (e: any) {
+        searchResults.value = [];
+        showToast(
+            e?.data?.statusMessage || e?.message || t("toast.failed"),
+            true,
+        );
+    } finally {
+        searching.value = false;
+    }
+}
+
+function clearSearch() {
+    searchQuery.value = "";
+    searchResults.value = [];
+    searchActive.value = false;
+    searchNotice.value = "";
+}
+
+function parentDir(path: string) {
+    const idx = path.lastIndexOf("/");
+    if (idx <= 0) return "/";
+    const parent = path.slice(0, idx);
+    // Windows-style FTP roots look like "D:/FTP".
+    return parent.endsWith(":") ? parent + "/" : parent;
+}
+
+async function openSearchResult(r: any) {
+    const target = r.type === "dir" ? r.path : parentDir(r.path);
+    clearSearch();
+    await loadList(target);
 }
 
 async function openDir(name: string) {
@@ -1218,5 +1348,29 @@ async function downloadFolder(it: any) {
 .conn-card-actions {
     display: flex;
     gap: 8px;
+}
+.search-box {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.search-input {
+    width: 240px;
+}
+.path-cell {
+    max-width: 340px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+@media (max-width: 640px) {
+    .search-box {
+        width: 100%;
+    }
+    .search-input {
+        flex: 1;
+        width: auto;
+        min-width: 0;
+    }
 }
 </style>

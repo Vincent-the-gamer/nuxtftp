@@ -10,6 +10,7 @@ English | [简体中文](README.zh_cn.md)
 - **FTPS**: explicit TLS (`AUTH TLS`) when enabled.
 - **GBK filenames**: for older servers that still use GBK — paths and filenames are converted with iconv on the server.
 - **File browsing**: breadcrumb navigation, refresh, new folder, rename, delete.
+- **Search**: recursively search the current folder and its subfolders; results show the full path and can jump to the containing folder.
 - **Upload**: pick files or drop them anywhere on the page; files go up one by one with progress.
 - **Download**: streamed on the client with progress; the server implements `Range` responses for resumable transfers from scripts (the UI downloads in one piece).
 - **Bilingual UI**: English and Chinese, toggled in the header, choice kept in `localStorage`.
@@ -64,6 +65,7 @@ server/
 | `POST` | `/api/ftp/connect` | `host, port?, user?, password?, secure?, encoding?` | Open a connection; returns `id` and the initial `cwd` |
 | `POST` | `/api/ftp/disconnect` | `id` | Close and remove the connection |
 | `GET` | `/api/ftp/list` | `id, path?` | List a directory; returns `path` and `items` |
+| `GET` | `/api/ftp/search` | `id, q, path?` | Recursively search the tree under `path`; returns `results`, `truncated`, `timedOut` |
 | `POST` | `/api/ftp/mkdir` | `id, path` | Create a directory |
 | `POST` | `/api/ftp/remove` | `id, path, type` | Delete; `type=dir` uses `removeDir` |
 | `POST` | `/api/ftp/rename` | `id, from, to` | Rename or move |

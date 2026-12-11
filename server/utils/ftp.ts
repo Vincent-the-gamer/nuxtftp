@@ -207,6 +207,134 @@ export async function listDir(conn: FtpConnection, path?: string) {
   return { path: conn.cwd, items: enriched }
 }
 
+export interface SearchResult {
+  name: string
+  path: string
+  type: 'dir' | 'file' | 'other'
+  size: number
+  modified: string | null
+  isSymlink: boolean
+}
+
+export interface SearchOptions {
+  maxResults?: number
+  maxDirs?: number
+  maxDepth?: number
+  timeoutMs?: number
+}
+
+function joinFtpPath(base: string, name: string) {
+  if (!base || base === '/') return '/' + name
+  return base.replace(/\/+$/, '') + '/' + name
+}
+
+function matchesSearch(name: string, path: string, keyword: string) {
+  if (name.toLowerCase().includes(keyword)) return true
+  // A query containing a separator can match anywhere in the full path.
+  return keyword.includes('/') && path.toLowerCase().includes(keyword)
+}
+
+// Walk the tree under `root` breadth-first-ish, listing each directory once.
+// The walk is deliberately bounded: FTP has no server-side search, so an
+// unbounded crawl can hold the (serialized) session for a very long time.
+// Only MLSD/LIST metadata is used here — no per-entry SIZE/CD probes — which
+// keeps large searches from turning into thousands of round trips.
+export async function searchFiles(
+  conn: FtpConnection,
+  root: string,
+  query: string,
+  opts: SearchOptions = {},
+) {
+  const keyword = query.trim().toLowerCase()
+  const maxResults = Math.min(opts.maxResults ?? 200, 1000)
+  const maxDirs = Math.min(opts.maxDirs ?? 800, 5000)
+  const maxDepth = Math.min(opts.maxDepth ?? 12, 50)
+  const deadline = Date.now() + Math.min(opts.timeoutMs ?? 15000, 60000)
+
+  const results: SearchResult[] = []
+  const stack: Array<{ path: string; depth: number }> = [
+    { path: root, depth: 0 },
+  ]
+  const visited = new Set<string>()
+  let scannedDirs = 0
+  let truncated = false
+  let timedOut = false
+
+  while (stack.length > 0) {
+    if (results.length >= maxResults) {
+      truncated = true
+      break
+    }
+    if (scannedDirs >= maxDirs) {
+      truncated = true
+      break
+    }
+    if (Date.now() > deadline) {
+      timedOut = true
+      truncated = true
+      break
+    }
+
+    const { path: dir, depth } = stack.pop()!
+    if (visited.has(dir)) continue
+    visited.add(dir)
+
+    let entries
+    try {
+      entries = await conn.client.list(encodePath(dir, conn.encoding))
+    } catch {
+      // A directory we cannot read should not abort the whole search.
+      continue
+    }
+    scannedDirs += 1
+
+    const subdirs: Array<{ path: string; depth: number }> = []
+    for (const entry of entries) {
+      if (entry.name === '.' || entry.name === '..') continue
+
+      const name = decodeName(entry.name, conn.encoding)
+      const itemPath = joinFtpPath(dir, name)
+      const type: SearchResult['type'] =
+        entry.type === 2 ? 'dir' : entry.type === 1 ? 'file' : 'other'
+
+      if (matchesSearch(name, itemPath, keyword)) {
+        results.push({
+          name,
+          path: itemPath,
+          type,
+          size: entry.size ?? 0,
+          modified: entry.modifiedAt ? entry.modifiedAt.toISOString() : null,
+          isSymlink: entry.isSymbolicLink ?? false,
+        })
+        if (results.length >= maxResults) {
+          truncated = true
+          break
+        }
+      }
+
+      // Do not follow symlinks: they can point at ancestors and loop forever.
+      if (entry.type === 2 && !entry.isSymbolicLink && depth < maxDepth) {
+        subdirs.push({ path: itemPath, depth: depth + 1 })
+      }
+    }
+
+    // Depth-first, preserving the order the server returned.
+    for (let i = subdirs.length - 1; i >= 0; i -= 1) stack.push(subdirs[i])
+  }
+
+  return {
+    query: query.trim(),
+    path: root,
+    results,
+    truncated,
+    timedOut,
+    scannedDirs,
+    maxResults,
+    maxDirs,
+    maxDepth,
+  }
+}
+
 export function toFileInfo(item: any, encoding: FtpEncoding) {
   return {
     name: decodeName(item.name, encoding),

@@ -10,6 +10,7 @@
 - **FTPS**：勾选后走显式 TLS（`AUTH TLS`）。
 - **GBK 文件名**：面向仍在用 GBK 的旧服务器，路径与文件名在服务端做 iconv 转换。
 - **文件浏览**：面包屑导航、刷新、新建文件夹、重命名、删除。
+- **搜索**：递归搜索当前文件夹及其子文件夹，结果带完整路径，可直接跳到所在文件夹。
 - **上传**：选择文件，或把文件拖到页面任意位置；逐个上传并显示进度。
 - **下载**：浏览器端流式读取并显示进度；服务端实现了 `Range` 响应，可供脚本断点续传（界面目前整段下载）。
 - **中英双语界面**：顶部切换，选择记在 `localStorage`。
@@ -64,6 +65,7 @@ server/
 | `POST` | `/api/ftp/connect` | `host, port?, user?, password?, secure?, encoding?` | 建立连接，返回 `id` 与初始 `cwd` |
 | `POST` | `/api/ftp/disconnect` | `id` | 关闭并移除连接 |
 | `GET` | `/api/ftp/list` | `id, path?` | 列出目录，返回 `path` 与 `items` |
+| `GET` | `/api/ftp/search` | `id, q, path?` | 递归搜索 `path` 下的文件，返回 `results`、`truncated`、`timedOut` |
 | `POST` | `/api/ftp/mkdir` | `id, path` | 新建文件夹 |
 | `POST` | `/api/ftp/remove` | `id, path, type` | 删除；`type=dir` 走 `removeDir` |
 | `POST` | `/api/ftp/rename` | `id, from, to` | 重命名或移动 |
