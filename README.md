@@ -10,7 +10,7 @@ English | [简体中文](README.zh_cn.md)
 - **FTPS**: explicit TLS (`AUTH TLS`) when enabled.
 - **GBK filenames**: for older servers that still use GBK — paths and filenames are converted with iconv on the server.
 - **File browsing**: breadcrumb navigation, refresh, new folder, rename, delete.
-- **Search**: recursively search the current folder and its subfolders; results show the full path and can jump to the containing folder.
+- **Search**: recursively search the current folder and its subfolders with fuzzy, multi-token matching; results stay actionable (download, rename, move, delete) and folder rows open in one click.
 - **Upload**: pick files or drop them anywhere on the page; files go up one by one with progress.
 - **Download**: streamed on the client with progress; the server implements `Range` responses for resumable transfers from scripts (the UI downloads in one piece).
 - **Bilingual UI**: English and Chinese, toggled in the header, choice kept in `localStorage`.

@@ -252,14 +252,6 @@
                     >{{ i === 0 ? "/" : c.split("/").pop() }}</span
                 >
             </div>
-            <div v-if="listingFilter" class="filter-chip">
-                <span class="muted">{{ t("files.filteredBy") }}</span>
-                <span class="hl">{{ listingFilter.highlight }}</span>
-                <span class="muted">({{ visibleItems.length }})</span>
-                <button type="button" class="link-btn" @click="clearFilter">
-                    {{ t("files.filterClear") }}
-                </button>
-            </div>
             <div class="spacer"></div>
             <form class="search-box" @submit.prevent="runSearch">
                 <input
@@ -287,21 +279,24 @@
         </div>
 
         <div
-            v-if="!searchActive"
             class="table-wrap"
+            :class="{
+                'drag-over': dragOver && !searchActive,
+                'search-results': searchActive,
+            }"
             @dragover="onTableDragOver"
             @dragleave="onTableDragLeave"
             @drop="onTableDrop"
-            :class="{ 'drag-over': dragOver }"
         >
-            <div v-if="dragOver" class="drop-overlay">
+            <div v-if="dragOver && !searchActive" class="drop-overlay">
                 Drop files here to upload
             </div>
-            <table v-if="visibleItems.length">
+            <table v-if="displayItems.length">
                 <thead>
                     <tr>
                         <th>Name</th>
-                        <th>Type</th>
+                        <th v-if="searchActive">{{ t("files.path") }}</th>
+                        <th v-else>Type</th>
                         <th class="right">Size</th>
                         <th>Modified</th>
                         <th class="right">Actions</th>
@@ -309,12 +304,14 @@
                 </thead>
                 <tbody>
                     <tr
-                        v-for="it in visibleItems"
-                        :key="it.name"
-                        draggable="true"
+                        v-for="it in displayItems"
+                        :key="it.path || it.name"
+                        :draggable="!searchActive"
                         :class="{
                             'drop-target':
-                                dragMoveTarget === it.name && it.type === 'dir',
+                                !searchActive &&
+                                dragMoveTarget === it.name &&
+                                it.type === 'dir',
                         }"
                         @dragstart="onRowDragStart($event, it)"
                         @dragend="onRowDragEnd"
@@ -330,12 +327,12 @@
                                 <a
                                     v-if="it.type === 'dir'"
                                     href="#"
-                                    @click.prevent="openDir(it.name)"
+                                    @click.prevent="openItem(it)"
                                 >
                                     <span
                                         v-for="(p, i) in highlightParts(
                                             it.name,
-                                            filterHighlight,
+                                            searchActive ? searchApplied : '',
                                         )"
                                         :key="i"
                                         :class="{ hl: p.match }"
@@ -346,7 +343,7 @@
                                     <span
                                         v-for="(p, i) in highlightParts(
                                             it.name,
-                                            filterHighlight,
+                                            searchActive ? searchApplied : '',
                                         )"
                                         :key="i"
                                         :class="{ hl: p.match }"
@@ -355,7 +352,22 @@
                                 </span>
                             </div>
                         </td>
-                        <td class="muted">{{ it.type }}</td>
+                        <td
+                            v-if="searchActive"
+                            class="muted path-cell"
+                            :title="it.path"
+                        >
+                            <span
+                                v-for="(p, i) in highlightParts(
+                                    it.path,
+                                    searchApplied,
+                                )"
+                                :key="i"
+                                :class="{ hl: p.match }"
+                                >{{ p.text }}</span
+                            >
+                        </td>
+                        <td v-else class="muted">{{ it.type }}</td>
                         <td class="right muted">
                             {{ it.type === "dir" ? "-" : formatSize(it.size) }}
                         </td>
@@ -392,93 +404,16 @@
                     </tr>
                 </tbody>
             </table>
-            <div v-else class="empty">
-                {{
-                    loading
-                        ? t("files.loading")
-                        : listingFilter
-                          ? t("files.filterEmpty")
-                          : t("files.empty")
-                }}
-            </div>
-        </div>
-
-        <div v-if="searchActive" class="table-wrap search-results">
-            <table v-if="searchResults.length">
-                <thead>
-                    <tr>
-                        <th>Name</th>
-                        <th>{{ t("files.path") }}</th>
-                        <th class="right">Size</th>
-                        <th>Modified</th>
-                        <th class="right">Actions</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <tr v-for="r in searchResults" :key="r.path">
-                        <td>
-                            <div class="name-cell">
-                                <span class="type-tag">{{
-                                    r.type === "dir" ? "dir" : "file"
-                                }}</span>
-                                <a
-                                    href="#"
-                                    @click.prevent="openSearchResult(r)"
-                                >
-                                    <span
-                                        v-for="(p, i) in highlightParts(
-                                            r.name,
-                                            searchApplied,
-                                        )"
-                                        :key="i"
-                                        :class="{ hl: p.match }"
-                                        >{{ p.text }}</span
-                                    >
-                                </a>
-                            </div>
-                        </td>
-                        <td class="muted path-cell" :title="r.path">
-                            <span
-                                v-for="(p, i) in highlightParts(
-                                    r.path,
-                                    searchApplied,
-                                )"
-                                :key="i"
-                                :class="{ hl: p.match }"
-                                >{{ p.text }}</span
-                            >
-                        </td>
-                        <td class="right muted">
-                            {{ r.type === "dir" ? "-" : formatSize(r.size) }}
-                        </td>
-                        <td class="muted">{{ formatDate(r.modified) }}</td>
-                        <td class="right">
-                            <div class="actions">
-                                <button
-                                    class="link-btn"
-                                    @click="openSearchResult(r)"
-                                >
-                                    {{
-                                        r.type === "dir"
-                                            ? t("files.openFolder")
-                                            : t("files.reveal")
-                                    }}
-                                </button>
-                            </div>
-                        </td>
-                    </tr>
-                </tbody>
-            </table>
-            <div v-else class="empty">
-                {{ searching ? t("files.searching") : t("files.searchEmpty") }}
-            </div>
+            <div v-else class="empty">{{ emptyMessage }}</div>
         </div>
 
         <div class="status-bar">
-            <span v-if="searchActive"
-                >{{ searchResults.length }} {{ t("files.searchResults") }}</span
+            <span
+                >{{ displayItems.length }}
+                {{
+                    searchActive ? t("files.searchResults") : t("files.items")
+                }}</span
             >
-            <span v-else>{{ visibleItems.length }} {{ t("files.items") }}</span>
             <span v-if="searchActive && searchNotice" class="muted">{{
                 searchNotice
             }}</span>
@@ -632,27 +567,13 @@ const searching = ref(false);
 const searchActive = ref(false);
 const searchNotice = ref("");
 
-interface ListingFilter {
-    match: string;
-    mode: "tokens" | "exact";
-    highlight: string;
-}
-const listingFilter = ref<ListingFilter | null>(null);
-const filterHighlight = computed(() => listingFilter.value?.highlight ?? "");
-const visibleItems = computed(() => {
-    const f = listingFilter.value;
-    if (!f) return items.value;
-    const lower = (name: string) => String(name).toLowerCase();
-    if (f.mode === "exact") {
-        const needle = f.match.toLowerCase();
-        return items.value.filter((it) => lower(it.name).includes(needle));
-    }
-    const tokens = queryTokens(f.match);
-    if (!tokens.length) return items.value;
-    return items.value.filter((it) => {
-        const name = lower(it.name);
-        return tokens.some((tok) => name.includes(tok));
-    });
+const displayItems = computed(() =>
+    searchActive.value ? searchResults.value : items.value,
+);
+const emptyMessage = computed(() => {
+    if (searchActive.value)
+        return searching.value ? t("files.searching") : t("files.searchEmpty");
+    return loading.value ? t("files.loading") : t("files.empty");
 });
 
 const saved = ref<any[]>([]);
@@ -947,7 +868,6 @@ async function disconnect() {
     items.value = [];
     currentPath.value = "/";
     clearSearch();
-    clearFilter();
     if (import.meta.client) {
         sessionStorage.removeItem("ftp-conn");
         sessionStorage.removeItem("ftp-conn-config");
@@ -955,9 +875,8 @@ async function disconnect() {
     }
 }
 
-async function loadList(path?: string, opts: { keepFilter?: boolean } = {}) {
+async function loadList(path?: string) {
     clearSearch();
-    if (!opts.keepFilter) clearFilter();
     loading.value = true;
     status.value = "";
     try {
@@ -976,7 +895,8 @@ async function loadList(path?: string, opts: { keepFilter?: boolean } = {}) {
 }
 
 async function refresh() {
-    await loadList(currentPath.value, { keepFilter: true });
+    if (searchActive.value) await runSearch();
+    else await loadList(currentPath.value);
 }
 
 async function runSearch() {
@@ -986,6 +906,7 @@ async function runSearch() {
     searchActive.value = true;
     searchNotice.value = "";
     searchApplied.value = q;
+    searchResults.value = [];
     try {
         const res: any = await $fetch("/api/ftp/search", {
             query: { id: conn.value.id, path: currentPath.value, q },
@@ -1012,39 +933,57 @@ function clearSearch() {
     searchNotice.value = "";
 }
 
-function clearFilter() {
-    listingFilter.value = null;
-}
-
 function queryTokens(query: string) {
     return query.trim().toLowerCase().split(/\s+/).filter(Boolean);
 }
 
-function nameMatchesQuery(name: string, query: string) {
-    const lower = name.toLowerCase();
-    return queryTokens(query).some((tok) => lower.includes(tok));
-}
-
-function escapeRegExp(value: string) {
-    return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-// Split text into alternating plain/matched segments so the UI can wrap the
-// matches in <span class="hl"> without touching anything else.
+// Highlight substring hits as whole runs; fall back to a subsequence match so
+// fuzzy results (e.g. "xnhis" → "熙牛HIS") are still visually explained.
 function highlightParts(text: string, query: string) {
     const tokens = queryTokens(query);
     if (!tokens.length) return [{ text, match: false }];
-    const pattern = new RegExp(
-        "(" + tokens.map(escapeRegExp).join("|") + ")",
-        "gi",
-    );
-    return text
-        .split(pattern)
-        .filter((part) => part !== "")
-        .map((part) => ({
-            text: part,
-            match: tokens.includes(part.toLowerCase()),
-        }));
+
+    const lower = text.toLowerCase();
+    const marked = new Array(text.length).fill(false) as boolean[];
+
+    for (const token of tokens) {
+        let from = 0;
+        let index = lower.indexOf(token, from);
+        let found = false;
+        while (index !== -1) {
+            for (let i = index; i < index + token.length; i++) marked[i] = true;
+            from = index + token.length;
+            found = true;
+            index = lower.indexOf(token, from);
+        }
+        if (found) continue;
+
+        let pos = 0;
+        const indices: number[] = [];
+        for (const ch of token) {
+            const at = lower.indexOf(ch, pos);
+            if (at === -1) {
+                indices.length = 0;
+                break;
+            }
+            indices.push(at);
+            pos = at + 1;
+        }
+        for (const at of indices) marked[at] = true;
+    }
+
+    const parts: Array<{ text: string; match: boolean }> = [];
+    let start = 0;
+    for (let i = 1; i <= text.length; i++) {
+        if (i === text.length || marked[i] !== marked[start]) {
+            parts.push({
+                text: text.slice(start, i),
+                match: marked[start] === true,
+            });
+            start = i;
+        }
+    }
+    return parts;
 }
 
 function parentDir(path: string) {
@@ -1055,28 +994,20 @@ function parentDir(path: string) {
     return parent.endsWith(":") ? parent + "/" : parent;
 }
 
-async function openSearchResult(r: any) {
-    // Opening a directory is the direct route. For a file we enter its parent
-    // and narrow the listing down to the matched name, so the file is visible
-    // without scanning the whole folder.
-    if (r.type === "dir") {
-        await loadList(r.path);
-        return;
-    }
-    const q = searchApplied.value.trim();
-    await loadList(parentDir(r.path));
-    const matchedByName = !!q && nameMatchesQuery(r.name, q);
-    listingFilter.value = {
-        match: matchedByName ? q : r.name,
-        mode: matchedByName ? "tokens" : "exact",
-        highlight: q || r.name,
-    };
+function pathOf(it: any) {
+    return it.path || joinPath(currentPath.value, it.name);
 }
 
-async function openDir(name: string) {
-    const next =
-        currentPath.value === "/" ? "/" + name : currentPath.value + "/" + name;
-    await loadList(next);
+// Clicking a folder in the search results jumps straight into it; the listing
+// then exposes the usual actions instead of a "locate file" detour.
+async function openItem(it: any) {
+    if (it.type !== "dir") return;
+    await loadList(pathOf(it));
+}
+
+async function reloadView() {
+    if (searchActive.value) await runSearch();
+    else await loadList(currentPath.value);
 }
 
 function goCrumb(i: number) {
@@ -1117,14 +1048,8 @@ function startRename(it: any) {
 }
 async function doRename() {
     if (!renameTarget.value) return;
-    const from =
-        currentPath.value === "/"
-            ? "/" + renameTarget.value.name
-            : currentPath.value + "/" + renameTarget.value.name;
-    const to =
-        currentPath.value === "/"
-            ? "/" + renameTo.value
-            : currentPath.value + "/" + renameTo.value;
+    const from = pathOf(renameTarget.value);
+    const to = joinPath(parentDir(from), renameTo.value);
     try {
         await $fetch("/api/ftp/rename", {
             method: "POST",
@@ -1132,7 +1057,7 @@ async function doRename() {
         });
         renameTarget.value = null;
         showToast(t("toast.renamed"));
-        await loadList(currentPath.value);
+        await reloadView();
     } catch (e: any) {
         showToast(
             e?.data?.statusMessage || e?.message || t("toast.failed"),
@@ -1143,17 +1068,14 @@ async function doRename() {
 
 async function removeItem(it: any) {
     if (!confirm(`Delete ${it.name}?`)) return;
-    const path =
-        currentPath.value === "/"
-            ? "/" + it.name
-            : currentPath.value + "/" + it.name;
+    const path = pathOf(it);
     try {
         await $fetch("/api/ftp/remove", {
             method: "POST",
             body: { id: conn.value.id, path, type: it.type },
         });
         showToast(t("toast.deleted"));
-        await loadList(currentPath.value);
+        await reloadView();
     } catch (e: any) {
         showToast(
             e?.data?.statusMessage || e?.message || t("toast.failed"),
@@ -1163,6 +1085,7 @@ async function removeItem(it: any) {
 }
 
 function onRowDragStart(e: DragEvent, it: any) {
+    if (searchActive.value) return;
     draggingItem.value = it;
     e.dataTransfer?.setData(
         "application/x-nuxtftp-path",
@@ -1175,6 +1098,7 @@ function onRowDragEnd() {
     dragMoveTarget.value = null;
 }
 function onRowDragOver(e: DragEvent, it: any) {
+    if (searchActive.value) return;
     if (!isInternalDrag(e)) return;
     if (it.type !== "dir") return;
     if (draggingItem.value && draggingItem.value.name === it.name) return;
@@ -1187,6 +1111,7 @@ function onRowDragLeave(e: DragEvent, it: any) {
     if (dragMoveTarget.value === it.name) dragMoveTarget.value = null;
 }
 async function onRowDrop(e: DragEvent, it: any) {
+    if (searchActive.value) return;
     if (!isInternalDrag(e)) return;
     if (it.type !== "dir") return;
     e.preventDefault();
@@ -1197,11 +1122,12 @@ async function onRowDrop(e: DragEvent, it: any) {
     try {
         const dragged = JSON.parse(data);
         if (!dragged?.name || dragged.name === it.name) return;
-        const destDir = joinPath(currentPath.value, it.name);
+        const destDir = pathOf(it);
         await moveItemToPath(dragged, destDir);
     } catch {}
 }
 function onTableDragOver(e: DragEvent) {
+    if (searchActive.value) return;
     if (isInternalDrag(e)) {
         dragOver.value = false;
         return;
@@ -1211,10 +1137,12 @@ function onTableDragOver(e: DragEvent) {
     dragOver.value = true;
 }
 function onTableDragLeave(e: DragEvent) {
+    if (searchActive.value) return;
     if (isInternalDrag(e)) return;
     dragOver.value = false;
 }
 function onTableDrop(e: DragEvent) {
+    if (searchActive.value) return;
     if (isInternalDrag(e)) {
         dragOver.value = false;
         return;
@@ -1229,7 +1157,7 @@ function onTableDrop(e: DragEvent) {
     }
 }
 async function moveItemToPath(dragged: any, destDir: string) {
-    const from = joinPath(currentPath.value, dragged.name);
+    const from = pathOf(dragged);
     const to = joinPath(destDir, dragged.name);
     if (from === to) return;
     if (dragged.type === "dir" && (to === from || to.startsWith(from + "/"))) {
@@ -1242,7 +1170,7 @@ async function moveItemToPath(dragged: any, destDir: string) {
             body: { id: conn.value.id, from, to },
         });
         showToast(t("toast.moved"));
-        await loadList(currentPath.value);
+        await reloadView();
     } catch (e: any) {
         showToast(
             e?.data?.statusMessage || e?.message || t("toast.failed"),
@@ -1253,7 +1181,7 @@ async function moveItemToPath(dragged: any, destDir: string) {
 
 function openMove(it: any) {
     moveTarget.value = it;
-    moveDest.value = "/";
+    moveDest.value = parentDir(pathOf(it));
     moveTree.value = [];
     loadMoveTree();
 }
@@ -1317,9 +1245,9 @@ async function toggleMoveNode(node: any) {
 }
 function isInvalidMoveDest(dest: string) {
     if (!moveTarget.value) return false;
-    const from = joinPath(currentPath.value, moveTarget.value.name);
+    const from = pathOf(moveTarget.value);
     const to = joinPath(dest, moveTarget.value.name);
-    if (dest === currentPath.value) return true;
+    if (dest === parentDir(from)) return true;
     if (from === to) return true;
     if (
         moveTarget.value.type === "dir" &&
@@ -1394,9 +1322,7 @@ function onDrop(e: DragEvent) {
 }
 
 function itemPath(it: any) {
-    return currentPath.value === "/"
-        ? "/" + it.name
-        : currentPath.value + "/" + it.name;
+    return pathOf(it);
 }
 
 async function saveFromUrl(url: string, filename: string, pending = "") {
@@ -1496,16 +1422,6 @@ async function downloadFolder(it: any) {
 }
 .search-input {
     width: 240px;
-}
-.filter-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 3px 10px;
-    border: 1px solid var(--line);
-    border-radius: 999px;
-    background: var(--surface);
-    font-size: 12px;
 }
 .hl {
     background: rgba(0, 220, 130, 0.22);

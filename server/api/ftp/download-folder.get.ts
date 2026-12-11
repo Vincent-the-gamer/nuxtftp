@@ -1,6 +1,6 @@
 import { ZipArchive } from 'archiver'
 import { PassThrough } from 'node:stream'
-import { withConnection, encodePath, decodeName, type FtpConnection } from '../../utils/ftp'
+import { withConnection, encodePath, decodeName, resolveUnknownTypes, type FtpConnection } from '../../utils/ftp'
 
 interface AbortState {
   current: PassThrough | null
@@ -24,6 +24,9 @@ async function appendDir(
   state: AbortState,
 ) {
   const entries = await conn.client.list(encodePath(remoteDir, conn.encoding))
+  // LIST-only servers do not expose the entry type; without probing, unknown
+  // entries would be skipped and the archive would silently lose files.
+  await resolveUnknownTypes(conn, remoteDir, entries, { maxProbes: 5000 })
   for (const entry of entries) {
     const name = decodeName(entry.name, conn.encoding)
     if (!isSafeEntryName(name)) continue

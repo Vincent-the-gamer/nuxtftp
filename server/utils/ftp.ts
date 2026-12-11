@@ -221,6 +221,7 @@ export interface SearchOptions {
   maxDirs?: number
   maxDepth?: number
   timeoutMs?: number
+  maxProbes?: number
 }
 
 function joinFtpPath(base: string, name: string) {
@@ -228,10 +229,87 @@ function joinFtpPath(base: string, name: string) {
   return base.replace(/\/+$/, '') + '/' + name
 }
 
-function matchesSearch(name: string, path: string, keyword: string) {
-  if (name.toLowerCase().includes(keyword)) return true
-  // A query containing a separator can match anywhere in the full path.
-  return keyword.includes('/') && path.toLowerCase().includes(keyword)
+function isSubsequence(haystack: string, needle: string) {
+  if (!needle) return true
+  let pos = 0
+  for (let i = 0; i < haystack.length && pos < needle.length; i += 1) {
+    if (haystack[i] === needle[pos]) pos += 1
+  }
+  return pos === needle.length
+}
+
+// Fuzzy, case-insensitive match. Every whitespace-separated token must match,
+// either in the entry name or in its full path, so results can be found by a
+// parent folder name too. Substring hits rank above subsequence hits (e.g.
+// "xnhis" still finds "熙牛HIS"), and name hits rank above path-only hits.
+function matchScore(name: string, path: string, tokens: string[]) {
+  const lowerName = name.toLowerCase()
+  const lowerPath = path.toLowerCase()
+  let score = 0
+
+  for (const token of tokens) {
+    if (lowerName === token) score += 120
+    else if (lowerName.startsWith(token)) score += 90
+    else if (lowerName.includes(token)) score += 70
+    else if (isSubsequence(lowerName, token)) score += 45
+    else if (lowerPath.includes(token)) score += 20
+    else if (isSubsequence(lowerPath, token)) score += 10
+    else return -1
+  }
+
+  return score
+}
+
+// Some servers answer LIST with a format that does not carry the entry type
+// (basic-ftp reports it as `unknown`). Without knowing which entries are
+// directories the walk cannot descend into them, which is why deeper results
+// used to go missing. Probe unknown entries with CWD/SIZE, the same way
+// listDir() does, but bounded so one huge folder cannot stall the whole walk.
+export async function resolveUnknownTypes(
+  conn: FtpConnection,
+  dir: string,
+  entries: any[],
+  opts: { deadline?: number; maxProbes?: number } = {},
+) {
+  const limit = opts.maxProbes ?? 400
+  const deadline = opts.deadline ?? Number.POSITIVE_INFINITY
+  const unknown = entries.filter(
+    (entry) => entry.type !== 2 && entry.type !== 1 && !entry.isSymbolicLink,
+  )
+  if (!unknown.length) return 0
+
+  let positioned = false
+  let probes = 0
+  for (const entry of unknown) {
+    if (probes >= limit || Date.now() > deadline) break
+    if (!positioned) {
+      try {
+        await conn.client.cd(encodePath(dir, conn.encoding))
+        positioned = true
+      } catch {
+        break
+      }
+    }
+
+    probes += 1
+    try {
+      await conn.client.cd(entry.name)
+      entry.type = 2
+      try {
+        await conn.client.cdup()
+      } catch {
+        positioned = false
+      }
+    } catch {
+      try {
+        entry.size = await conn.client.size(entry.name)
+        entry.type = 1
+      } catch {
+        entry.type = 0
+      }
+    }
+  }
+  return probes
 }
 
 // Walk the tree under `root` breadth-first-ish, listing each directory once.
@@ -245,13 +323,18 @@ export async function searchFiles(
   query: string,
   opts: SearchOptions = {},
 ) {
-  const keyword = query.trim().toLowerCase()
-  const maxResults = Math.min(opts.maxResults ?? 200, 1000)
-  const maxDirs = Math.min(opts.maxDirs ?? 800, 5000)
-  const maxDepth = Math.min(opts.maxDepth ?? 12, 50)
-  const deadline = Date.now() + Math.min(opts.timeoutMs ?? 15000, 60000)
+  const tokens = query
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean)
+  const maxResults = Math.min(opts.maxResults ?? 500, 2000)
+  const maxDirs = Math.min(opts.maxDirs ?? 3000, 10000)
+  const maxDepth = Math.min(opts.maxDepth ?? 40, 100)
+  const deadline = Date.now() + Math.min(opts.timeoutMs ?? 30000, 60000)
 
-  const results: SearchResult[] = []
+  const results: Array<SearchResult & { score: number }> = []
+  let probesLeft = Math.min(opts.maxProbes ?? 4000, 20000)
   const stack: Array<{ path: string; depth: number }> = [
     { path: root, depth: 0 },
   ]
@@ -259,6 +342,20 @@ export async function searchFiles(
   let scannedDirs = 0
   let truncated = false
   let timedOut = false
+
+  if (!tokens.length) {
+    return {
+      query: query.trim(),
+      path: root,
+      results: [],
+      truncated,
+      timedOut,
+      scannedDirs,
+      maxResults,
+      maxDirs,
+      maxDepth,
+    }
+  }
 
   while (stack.length > 0) {
     if (results.length >= maxResults) {
@@ -288,6 +385,13 @@ export async function searchFiles(
     }
     scannedDirs += 1
 
+    const consumed = await resolveUnknownTypes(conn, dir, entries, {
+      deadline,
+      maxProbes: probesLeft,
+    })
+    probesLeft -= consumed
+    if (consumed > 0 && probesLeft <= 0) truncated = true
+
     const subdirs: Array<{ path: string; depth: number }> = []
     for (const entry of entries) {
       if (entry.name === '.' || entry.name === '..') continue
@@ -297,7 +401,8 @@ export async function searchFiles(
       const type: SearchResult['type'] =
         entry.type === 2 ? 'dir' : entry.type === 1 ? 'file' : 'other'
 
-      if (matchesSearch(name, itemPath, keyword)) {
+      const score = matchScore(name, itemPath, tokens)
+      if (score >= 0) {
         results.push({
           name,
           path: itemPath,
@@ -305,6 +410,7 @@ export async function searchFiles(
           size: entry.size ?? 0,
           modified: entry.modifiedAt ? entry.modifiedAt.toISOString() : null,
           isSymlink: entry.isSymbolicLink ?? false,
+          score,
         })
         if (results.length >= maxResults) {
           truncated = true
@@ -319,13 +425,15 @@ export async function searchFiles(
     }
 
     // Depth-first, preserving the order the server returned.
-    for (let i = subdirs.length - 1; i >= 0; i -= 1) stack.push(subdirs[i])
+    for (let i = subdirs.length - 1; i >= 0; i -= 1) stack.push(subdirs[i]!)
   }
+
+  results.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path))
 
   return {
     query: query.trim(),
     path: root,
-    results,
+    results: results.map(({ score, ...rest }) => rest),
     truncated,
     timedOut,
     scannedDirs,
