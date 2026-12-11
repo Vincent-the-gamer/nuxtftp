@@ -9,14 +9,18 @@
     "generate": "nuxt generate",
     "preview": "nuxt preview --host 0.0.0.0",
     "start": "HOST=0.0.0.0 node .output/server/index.mjs",
-    "start:win": "set HOST=0.0.0.0&&node .output/server/index.mjs",
-    "postinstall": "nuxt prepare"
+    "start:win": "set HOST=0.0.0.0 && node .output/server/index.mjs",
+    "postinstall": "nuxt prepare",
+    "dep": "taze major -I"
   },
   "dependencies": {
-    "basic-ftp": "^6.2.4",
+    "basic-ftp": "^6.2.6",
     "iconv-lite": "^0.7.3",
-    "nuxt": "^4.6.3",
-    "vue": "^3.5.44",
-    "vue-router": "^5.4.0"
+    "nuxt": "^4.7.1",
+    "vue": "^3.5.47",
+    "vue-router": "^5.7.0"
+  },
+  "devDependencies": {
+    "taze": "^21.3.0"
   }
 }

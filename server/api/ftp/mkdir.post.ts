@@ -7,7 +7,9 @@ export default defineEventHandler(async (event) => {
   if (!id || !path) throw createError({ statusCode: 400, statusMessage: 'id and path are required' })
   const conn = getConnection(id)
   try {
-    await conn.client.makeDir(encodePath(path, conn.encoding))
+    const rp = encodePath(path, conn.encoding)
+    // basic-ftp has no makeDir(); MKD creates a single directory at the given path
+    await conn.client.send('MKD ' + (await conn.client.protectWhitespace(rp)))
     return { ok: true }
   } catch (err: any) {
     throw createError({ statusCode: 502, statusMessage: err?.message || 'mkdir failed' })
