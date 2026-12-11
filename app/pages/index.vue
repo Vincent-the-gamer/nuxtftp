@@ -252,6 +252,14 @@
                     >{{ i === 0 ? "/" : c.split("/").pop() }}</span
                 >
             </div>
+            <div v-if="listingFilter" class="filter-chip">
+                <span class="muted">{{ t("files.filteredBy") }}</span>
+                <span class="hl">{{ listingFilter.highlight }}</span>
+                <span class="muted">({{ visibleItems.length }})</span>
+                <button type="button" class="link-btn" @click="clearFilter">
+                    {{ t("files.filterClear") }}
+                </button>
+            </div>
             <div class="spacer"></div>
             <form class="search-box" @submit.prevent="runSearch">
                 <input
@@ -289,7 +297,7 @@
             <div v-if="dragOver" class="drop-overlay">
                 Drop files here to upload
             </div>
-            <table v-if="items.length">
+            <table v-if="visibleItems.length">
                 <thead>
                     <tr>
                         <th>Name</th>
@@ -301,7 +309,7 @@
                 </thead>
                 <tbody>
                     <tr
-                        v-for="it in items"
+                        v-for="it in visibleItems"
                         :key="it.name"
                         draggable="true"
                         :class="{
@@ -323,9 +331,28 @@
                                     v-if="it.type === 'dir'"
                                     href="#"
                                     @click.prevent="openDir(it.name)"
-                                    >{{ it.name }}</a
                                 >
-                                <span v-else>{{ it.name }}</span>
+                                    <span
+                                        v-for="(p, i) in highlightParts(
+                                            it.name,
+                                            filterHighlight,
+                                        )"
+                                        :key="i"
+                                        :class="{ hl: p.match }"
+                                        >{{ p.text }}</span
+                                    >
+                                </a>
+                                <span v-else>
+                                    <span
+                                        v-for="(p, i) in highlightParts(
+                                            it.name,
+                                            filterHighlight,
+                                        )"
+                                        :key="i"
+                                        :class="{ hl: p.match }"
+                                        >{{ p.text }}</span
+                                    >
+                                </span>
                             </div>
                         </td>
                         <td class="muted">{{ it.type }}</td>
@@ -366,7 +393,13 @@
                 </tbody>
             </table>
             <div v-else class="empty">
-                {{ loading ? t("files.loading") : t("files.empty") }}
+                {{
+                    loading
+                        ? t("files.loading")
+                        : listingFilter
+                          ? t("files.filterEmpty")
+                          : t("files.empty")
+                }}
             </div>
         </div>
 
@@ -388,11 +421,32 @@
                                 <span class="type-tag">{{
                                     r.type === "dir" ? "dir" : "file"
                                 }}</span>
-                                <span>{{ r.name }}</span>
+                                <a
+                                    href="#"
+                                    @click.prevent="openSearchResult(r)"
+                                >
+                                    <span
+                                        v-for="(p, i) in highlightParts(
+                                            r.name,
+                                            searchApplied,
+                                        )"
+                                        :key="i"
+                                        :class="{ hl: p.match }"
+                                        >{{ p.text }}</span
+                                    >
+                                </a>
                             </div>
                         </td>
                         <td class="muted path-cell" :title="r.path">
-                            {{ r.path }}
+                            <span
+                                v-for="(p, i) in highlightParts(
+                                    r.path,
+                                    searchApplied,
+                                )"
+                                :key="i"
+                                :class="{ hl: p.match }"
+                                >{{ p.text }}</span
+                            >
                         </td>
                         <td class="right muted">
                             {{ r.type === "dir" ? "-" : formatSize(r.size) }}
@@ -404,7 +458,11 @@
                                     class="link-btn"
                                     @click="openSearchResult(r)"
                                 >
-                                    {{ t("files.openFolder") }}
+                                    {{
+                                        r.type === "dir"
+                                            ? t("files.openFolder")
+                                            : t("files.reveal")
+                                    }}
                                 </button>
                             </div>
                         </td>
@@ -420,7 +478,7 @@
             <span v-if="searchActive"
                 >{{ searchResults.length }} {{ t("files.searchResults") }}</span
             >
-            <span v-else>{{ items.length }} {{ t("files.items") }}</span>
+            <span v-else>{{ visibleItems.length }} {{ t("files.items") }}</span>
             <span v-if="searchActive && searchNotice" class="muted">{{
                 searchNotice
             }}</span>
@@ -568,10 +626,34 @@ const items = ref<any[]>([]);
 const status = ref("");
 
 const searchQuery = ref("");
+const searchApplied = ref("");
 const searchResults = ref<any[]>([]);
 const searching = ref(false);
 const searchActive = ref(false);
 const searchNotice = ref("");
+
+interface ListingFilter {
+    match: string;
+    mode: "tokens" | "exact";
+    highlight: string;
+}
+const listingFilter = ref<ListingFilter | null>(null);
+const filterHighlight = computed(() => listingFilter.value?.highlight ?? "");
+const visibleItems = computed(() => {
+    const f = listingFilter.value;
+    if (!f) return items.value;
+    const lower = (name: string) => String(name).toLowerCase();
+    if (f.mode === "exact") {
+        const needle = f.match.toLowerCase();
+        return items.value.filter((it) => lower(it.name).includes(needle));
+    }
+    const tokens = queryTokens(f.match);
+    if (!tokens.length) return items.value;
+    return items.value.filter((it) => {
+        const name = lower(it.name);
+        return tokens.some((tok) => name.includes(tok));
+    });
+});
 
 const saved = ref<any[]>([]);
 const showConnModal = ref(false);
@@ -865,6 +947,7 @@ async function disconnect() {
     items.value = [];
     currentPath.value = "/";
     clearSearch();
+    clearFilter();
     if (import.meta.client) {
         sessionStorage.removeItem("ftp-conn");
         sessionStorage.removeItem("ftp-conn-config");
@@ -872,8 +955,9 @@ async function disconnect() {
     }
 }
 
-async function loadList(path?: string) {
+async function loadList(path?: string, opts: { keepFilter?: boolean } = {}) {
     clearSearch();
+    if (!opts.keepFilter) clearFilter();
     loading.value = true;
     status.value = "";
     try {
@@ -892,7 +976,7 @@ async function loadList(path?: string) {
 }
 
 async function refresh() {
-    await loadList(currentPath.value);
+    await loadList(currentPath.value, { keepFilter: true });
 }
 
 async function runSearch() {
@@ -901,6 +985,7 @@ async function runSearch() {
     searching.value = true;
     searchActive.value = true;
     searchNotice.value = "";
+    searchApplied.value = q;
     try {
         const res: any = await $fetch("/api/ftp/search", {
             query: { id: conn.value.id, path: currentPath.value, q },
@@ -921,9 +1006,45 @@ async function runSearch() {
 
 function clearSearch() {
     searchQuery.value = "";
+    searchApplied.value = "";
     searchResults.value = [];
     searchActive.value = false;
     searchNotice.value = "";
+}
+
+function clearFilter() {
+    listingFilter.value = null;
+}
+
+function queryTokens(query: string) {
+    return query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+function nameMatchesQuery(name: string, query: string) {
+    const lower = name.toLowerCase();
+    return queryTokens(query).some((tok) => lower.includes(tok));
+}
+
+function escapeRegExp(value: string) {
+    return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// Split text into alternating plain/matched segments so the UI can wrap the
+// matches in <span class="hl"> without touching anything else.
+function highlightParts(text: string, query: string) {
+    const tokens = queryTokens(query);
+    if (!tokens.length) return [{ text, match: false }];
+    const pattern = new RegExp(
+        "(" + tokens.map(escapeRegExp).join("|") + ")",
+        "gi",
+    );
+    return text
+        .split(pattern)
+        .filter((part) => part !== "")
+        .map((part) => ({
+            text: part,
+            match: tokens.includes(part.toLowerCase()),
+        }));
 }
 
 function parentDir(path: string) {
@@ -935,9 +1056,21 @@ function parentDir(path: string) {
 }
 
 async function openSearchResult(r: any) {
-    const target = r.type === "dir" ? r.path : parentDir(r.path);
-    clearSearch();
-    await loadList(target);
+    // Opening a directory is the direct route. For a file we enter its parent
+    // and narrow the listing down to the matched name, so the file is visible
+    // without scanning the whole folder.
+    if (r.type === "dir") {
+        await loadList(r.path);
+        return;
+    }
+    const q = searchApplied.value.trim();
+    await loadList(parentDir(r.path));
+    const matchedByName = !!q && nameMatchesQuery(r.name, q);
+    listingFilter.value = {
+        match: matchedByName ? q : r.name,
+        mode: matchedByName ? "tokens" : "exact",
+        highlight: q || r.name,
+    };
 }
 
 async function openDir(name: string) {
@@ -1356,6 +1489,22 @@ async function downloadFolder(it: any) {
 }
 .search-input {
     width: 240px;
+}
+.filter-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 10px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface);
+    font-size: 12px;
+}
+.hl {
+    background: rgba(0, 220, 130, 0.22);
+    color: #eafff6;
+    border-radius: 3px;
+    padding: 0 2px;
 }
 .path-cell {
     max-width: 340px;
