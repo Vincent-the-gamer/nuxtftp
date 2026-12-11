@@ -1,51 +1,47 @@
 import { ZipArchive } from 'archiver'
-import { createReadStream, createWriteStream } from 'node:fs'
-import { mkdir, mkdtemp, readdir, rm, stat } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { withConnection, encodePath, decodeName } from '../../utils/ftp'
+import { PassThrough } from 'node:stream'
+import { withConnection, encodePath, decodeName, type FtpConnection } from '../../utils/ftp'
 
-async function appendDir(
-  archive: ZipArchive,
-  localDir: string,
-  zipBase: string,
-  decode: (name: string) => string,
-) {
-  const entries = await readdir(localDir, { withFileTypes: true })
-  for (const entry of entries) {
-    const localPath = join(localDir, entry.name)
-    const zipName = `${zipBase}/${decode(entry.name)}`
-    if (entry.isDirectory()) {
-      archive.append('', { name: `${zipName}/` })
-      await appendDir(archive, localPath, zipName, decode)
-    } else {
-      archive.file(localPath, { name: zipName })
-    }
-  }
+interface AbortState {
+  current: PassThrough | null
 }
 
-async function zipFolder(
-  localDir: string,
-  zipPath: string,
-  rootName: string,
-  decode: (name: string) => string,
-) {
-  const output = createWriteStream(zipPath)
-  const archive = new ZipArchive({ zlib: { level: 6 } })
-  const done = new Promise<void>((resolve, reject) => {
-    output.on('close', () => resolve())
-    output.on('error', reject)
-    archive.on('error', reject)
-    archive.on('warning', (err) => {
-      if ((err as any)?.code !== 'ENOENT') reject(err)
-    })
-  })
+function isSafeEntryName(name: string) {
+  return !!name && name !== '.' && name !== '..' && !/[/\\:]/.test(name)
+}
 
-  archive.pipe(output)
-  archive.append('', { name: `${rootName}/` })
-  await appendDir(archive, localDir, rootName, decode)
-  await archive.finalize()
-  await done
+function joinRemote(dir: string, name: string) {
+  return dir.endsWith('/') ? `${dir}${name}` : `${dir}/${name}`
+}
+
+// Walk the remote tree and stream each file into the archive as it arrives.
+// Files are never staged on disk; only one file is in flight at a time.
+async function appendDir(
+  archive: ZipArchive,
+  conn: FtpConnection,
+  remoteDir: string,
+  zipBase: string,
+  state: AbortState,
+) {
+  const entries = await conn.client.list(encodePath(remoteDir, conn.encoding))
+  for (const entry of entries) {
+    const name = decodeName(entry.name, conn.encoding)
+    if (!isSafeEntryName(name)) continue
+
+    const childRemote = joinRemote(remoteDir, name)
+    const zipName = `${zipBase}/${name}`
+
+    if (entry.isDirectory) {
+      archive.append('', { name: `${zipName}/` })
+      await appendDir(archive, conn, childRemote, zipName, state)
+    } else if (entry.isFile) {
+      const stream = new PassThrough()
+      archive.append(stream, { name: zipName })
+      state.current = stream
+      await conn.client.downloadTo(stream, encodePath(childRemote, conn.encoding))
+      state.current = null
+    }
+  }
 }
 
 export default defineEventHandler(async (event) => {
@@ -56,42 +52,58 @@ export default defineEventHandler(async (event) => {
     throw createError({ statusCode: 400, statusMessage: 'id and path are required' })
   }
 
+  const res = event.node.res
+  if (res.destroyed) return
+
   const name = remotePath.split('/').pop() || 'folder'
-  const workDir = await mkdtemp(join(tmpdir(), 'ftp-folder-'))
-  const localDir = join(workDir, 'files')
-  const zipPath = join(workDir, 'download.zip')
-  const cleanup = () => { rm(workDir, { recursive: true, force: true }).catch(() => {}) }
+  const archive = new ZipArchive({ zlib: { level: 6 } })
+  const state: AbortState = { current: null }
+  let archiveError: Error | null = null
 
-  try {
-    const encoding = await withConnection(id, async (conn) => {
-      await mkdir(localDir, { recursive: true })
-      await conn.client.downloadToDir(localDir, encodePath(remotePath, conn.encoding))
-      return conn.encoding
-    })
-    await zipFolder(localDir, zipPath, name, (entry) => decodeName(entry, encoding))
-  } catch (err: any) {
-    cleanup()
-    throw createError({ statusCode: 502, statusMessage: err?.message || 'download failed' })
-  }
+  archive.on('error', (err) => {
+    archiveError = err
+  })
+  archive.on('warning', (err) => {
+    if ((err as any)?.code !== 'ENOENT') archiveError = err
+  })
 
-  let size: number
-  try {
-    size = (await stat(zipPath)).size
-  } catch (err: any) {
-    cleanup()
-    throw createError({ statusCode: 502, statusMessage: err?.message || 'archive failed' })
+  // The client going away must stop the FTP transfer and the archive, otherwise
+  // the transfer would keep running with nowhere to write.
+  const onClose = () => {
+    if (res.writableEnded) return
+    state.current?.destroy(new Error('client disconnected'))
+    archive.abort()
   }
+  res.once('close', onClose)
 
   const filename = `${name}.zip`
   const asciiFallback = filename.replace(/[^\x20-\x7e]/g, '_').replace(/"/g, '_')
   setHeader(event, 'Content-Type', 'application/zip')
-  setHeader(event, 'Content-Length', size)
   setHeader(
     event,
     'Content-Disposition',
     `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
   )
 
-  event.node.res.on('close', cleanup)
-  return sendStream(event, createReadStream(zipPath))
+  archive.pipe(res)
+
+  try {
+    await withConnection(id, async (conn) => {
+      archive.append('', { name: `${name}/` })
+      await appendDir(archive, conn, remotePath, name, state)
+      await archive.finalize()
+    })
+    if (archiveError) throw archiveError
+  } catch (err: any) {
+    state.current?.destroy()
+    archive.unpipe(res)
+    archive.abort()
+    if (!res.headersSent && !res.writableEnded) {
+      event.node.res.removeHeader('Content-Disposition')
+      throw createError({ statusCode: 502, statusMessage: err?.message || 'download failed' })
+    }
+    res.destroy()
+  } finally {
+    res.removeListener('close', onClose)
+  }
 })

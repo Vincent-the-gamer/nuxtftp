@@ -13,6 +13,8 @@ declare module 'archiver' {
 
   export class Archiver {
     pipe<T extends Writable>(destination: T): T
+    unpipe(destination?: Writable): this
+    abort(): this
     append(input: string | Buffer | Readable, data: EntryData): this
     file(filepath: string, data: EntryData): this
     directory(dirpath: string, destpath?: string | false): this

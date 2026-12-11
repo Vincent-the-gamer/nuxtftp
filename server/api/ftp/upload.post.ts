@@ -1,7 +1,5 @@
+import { Readable } from 'node:stream'
 import { withConnection, encodePath } from '../../utils/ftp'
-import { writeFile, unlink } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 
 export default defineEventHandler(async (event) => {
   const parts = await readMultipartFormData(event)
@@ -14,23 +12,23 @@ export default defineEventHandler(async (event) => {
   if (!id || !filePart || !filePart.filename) {
     throw createError({ statusCode: 400, statusMessage: 'id and file are required' })
   }
-  const tempPath = join(tmpdir(), `ftp-upload-${Date.now()}-${filePart.filename}`)
-  await writeFile(tempPath, filePart.data)
+  const filename = filePart.filename
+
   try {
     const remotePath = await withConnection(id, async (conn) => {
       const rp = encodePath(
         remoteDir
-          ? `${remoteDir.replace(/\/$/, '')}/${filePart.filename}`
-          : filePart.filename,
+          ? `${remoteDir.replace(/\/$/, '')}/${filename}`
+          : filename,
         conn.encoding
       )
-      await conn.client.uploadFrom(tempPath, rp)
+      // The multipart body is already buffered in memory, so hand it to FTP
+      // directly instead of spooling it through a temporary file.
+      await conn.client.uploadFrom(Readable.from([filePart.data], { objectMode: false }), rp)
       return rp
     })
-    return { ok: true, name: filePart.filename, path: remotePath }
+    return { ok: true, name: filename, path: remotePath }
   } catch (err: any) {
     throw createError({ statusCode: 502, statusMessage: err?.message || 'upload failed' })
-  } finally {
-    await unlink(tempPath).catch(() => {})
   }
 })

@@ -1404,7 +1404,6 @@ async function saveFromUrl(url: string, filename: string, pending = "") {
     downloadProgress.value = null;
     try {
         const res = await fetch(url);
-        if (pending) status.value = "";
         if (!res.ok) {
             let msg = t("toast.failed");
             try {
@@ -1413,8 +1412,16 @@ async function saveFromUrl(url: string, filename: string, pending = "") {
             } catch {}
             throw new Error(msg);
         }
-        downloadProgress.value = 0;
         const total = Number(res.headers.get("Content-Length")) || 0;
+        if (total) {
+            if (pending) status.value = "";
+            downloadProgress.value = 0;
+        } else {
+            // Streamed zip archives have no Content-Length; keep an
+            // indeterminate status instead of a frozen 0%.
+            status.value = t("files.downloading");
+            downloadProgress.value = null;
+        }
         const reader = res.body?.getReader();
         const chunks: Uint8Array[] = [];
         let received = 0;
